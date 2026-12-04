@@ -39,7 +39,9 @@ CONFIRM_MENU = {"inline_keyboard": [[UPLOAD_BTN, CANCEL_BTN]]}
 MB = 1024 * 1024
 ROOM_RE = re.compile(r"^#?\s*(\d{1,9})$")
 WELCOME = ("🛎 Welcome to Hilbertx — Hilbert's Hotel, where every video gets its own room.\n\n"
-           "Tap 📤 Upload to check a video in, or ▶️ Watch to see one.")
+           "Tap 📤 Upload to check a video in, or ▶️ Watch to see one.\n"
+           "Want to hold the network and earn keys? /seed")
+REPO = "https://github.com/samjahanirad/hilbertx"
 
 
 class FrontDesk:
@@ -61,6 +63,7 @@ class FrontDesk:
         self.st = {"offset": None, "upload": [], "confirm": {}, "desc": {}, "track": {}, "rendition": {},
                    "feed_chat": cfg.get("feed_chat_id"), "feed": []}
         self._username = None
+        self.hub_url = cfg.get("public_hub")       # str or a function returning the current address
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
                 self.st.update(json.load(f))
@@ -171,6 +174,8 @@ class FrontDesk:
             return self.set_feed(chat, text[5:].strip())
         if text.lower() == "/keys":
             return self.keys(chat, tg_id)
+        if text.lower() == "/seed":
+            return self.seed_help(chat)
         if text.lower() == "/cancel":
             self._forget(chat)
             return self.reply(chat, "Cancelled.", UPLOAD_MENU)
@@ -454,6 +459,18 @@ class FrontDesk:
         self.save()
 
     # ---------------------------------------------------------------- info
+    def seed_help(self, chat):
+        url = self.hub_url() if callable(self.hub_url) else self.hub_url
+        where = (f"hilbertx seed --join {url}" if url else
+                 "(the hotel has no public address right now, try again later)")
+        return self.reply(chat, "🧹 Seed Hilbertx: keep videos in your own Telegram channel and earn keys.\n\n"
+                                "1. In Telegram: @BotFather → /newbot → copy the token\n"
+                                f"2. On your computer: pip install git+{REPO}\n"
+                                f"3. Run: {where}\n"
+                                "4. Make a private channel and add your bot as admin.\n\n"
+                                "Your computer keeps no videos. See your keys with: hilbertx status",
+                          UPLOAD_MENU)
+
     def keys(self, chat, tg_id):
         st = self.node.state
         w = self.wallet(self.uid(tg_id))

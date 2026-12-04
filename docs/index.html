@@ -99,11 +99,22 @@
 </section>
 
 <section>
+  <h2><small>Seed it</small>Like a torrent, but on Telegram</h2>
+  <p>Hold the network with your own bot and a private channel. Telegram keeps the videos in your channel, your
+  computer keeps none, and nothing needs to be opened on your router. Every room you keep earns keys.</p>
+<pre><code>1. Telegram: @BotFather → /newbot → copy the token
+2. pip install git+https://github.com/samjahanirad/hilbertx
+3. hilbertx seed --join &lt;address&gt;     # send /seed to the bot for the current address
+4. Make a private channel, add your bot as admin</code></pre>
+</section>
+
+<section>
   <h2><small>Open source</small>Run a room yourself</h2>
   <p>Python and ffmpeg. The tests simulate crashes, network splits and a lying receptionist in a few seconds.</p>
 <pre><code>git clone https://github.com/samjahanirad/hilbertx && cd hilbertx
 pip install -r requirements.txt
 python tests/hotel_test.py      # 58 checks
+python tests/hotel_seed_test.py # 30 checks: seeders on Telegram
 python hotel_demo.py            # a whole hotel in seconds</code></pre>
   <p>Early and not audited; today the live hotel runs on one computer. It becomes decentralised as people run
   receptionists and housekeepers. Want to be one? Open an issue or write to

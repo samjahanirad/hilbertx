@@ -39,6 +39,7 @@ CLIENT_TTL = 45.0       # a seeder that has not pulled for this long is gone
 MAX_CLIENTS = 500
 PULL_WAIT = 15.0
 GIVE_WAIT = 90.0
+MAX_RELAYS = 8          # file relays at the same time (each holds a thread while the seeder uploads)
 
 
 class RealLoop:
@@ -87,6 +88,7 @@ class Hub:
         self.clients = {}            # seeders pulling from us: id -> {"secret", "q", "seen"}
         self.clients_lock = threading.Condition()
         self.gives = {}              # rid -> {"event", "data"}
+        self.relays = threading.BoundedSemaphore(MAX_RELAYS)
         self.join = join.rstrip("/") if join else None
         self.client = client
         self.secret = secret
@@ -178,6 +180,34 @@ class Hub:
 
     def relay_file(self, cid, sha):
         """Ask seeder `cid` for a file and wait for it to upload it to us. Bytes or None."""
+        if not self.relays.acquire(timeout=5):
+            return None
+        try:
+            return self._relay(cid, sha)
+        finally:
+            self.relays.release()
+
+    def holders(self, sha):
+        """Connected seeders whose copy of `sha` the chain knows about (tg://<seeder>/<sha>)."""
+        node = next(iter(self.nodes.values()), None)
+        if not node:
+            return []
+        out = []
+        with self.clients_lock:
+            live = {c for c, v in self.clients.items() if time.time() - v["seen"] <= CLIENT_TTL}
+        try:
+            claims = list(node.state.d["claims"].values())
+        except RuntimeError:          # the chain moved on while we looked: try once more
+            claims = list(node.state.d["claims"].values())
+        for c in claims:
+            loc = c.get("location", "")
+            if c["status"] in ("accepted", "pending") and loc.startswith("tg://") and loc.endswith("/" + sha):
+                cid = loc[5:].split("/")[0]
+                if cid in live and cid not in out:
+                    out.append(cid)
+        return out
+
+    def _relay(self, cid, sha):
         with self.clients_lock:
             c = self.clients.get(cid)
             if not c or time.time() - c["seen"] > CLIENT_TTL:
@@ -332,6 +362,12 @@ class Hub:
                 if self.path.startswith("/file/"):
                     shelf, p = hub.open_file(self.path[6:])
                     if not p:
+                        if not SHA.match(self.path[6:]):
+                            return self._reply(404)
+                        for cid in hub.holders(self.path[6:]):     # not here: ask a seeder that has it
+                            data = hub.relay_file(cid, self.path[6:])
+                            if data is not None:
+                                return self._send_file(len(data), [data])
                         return self._reply(404)
                     try:
                         with open(p, "rb") as f:

@@ -21,6 +21,7 @@ import time
 
 import requests
 
+from . import agents
 from .agents import Housekeeper, TelegramShelf
 from .crypto import Key
 from .hub import Hub, RealLoop
@@ -127,10 +128,14 @@ def start(d, cfg, api, loop, log=print):
     node = Node(cfg["client"], genesis, hub, loop, key=key, data_dir=os.path.join(d, "data"),
                 log=lambda *x: log(*x) if "committed" not in str(x[1:2]) else None)
     hub.add(node)
+    # our copies are "tg://<us>/<sha>": any hub we are connected to can relay them, so the chain
+    # does not depend on the hub's address (a free tunnel gets a new one at every restart)
     shelf = TelegramShelf(api, cfg["shelf_chat"], os.path.join(d, "shelf.json"), os.path.join(d, "tmp", "shelf"),
-                          location_base=f"{cfg['join']}/relay/{cfg['client']}/")
+                          location_base=f"tg://{cfg['client']}/")
     hub.shelves.append(shelf)
-    keeper = Housekeeper(node, shelf, os.path.join(d, "tmp", "copy"))
+    agents.RELAY_BASES[:] = [cfg["join"]]
+    keeper = Housekeeper(node, shelf, os.path.join(d, "tmp", "copy"),
+                         extra_sources=lambda room: [f"{cfg['join']}/file/{room['sha256']}"])
     node.start()
     return hub, node, keeper, shelf
 
@@ -156,13 +161,19 @@ def cmd_seed(a):
     loop = RealLoop()
     hub, node, keeper, shelf = start(d, cfg, api, loop, log)
     log(f"Seeding hotel '{node.chain}' via {cfg['join']} as {cfg['client']} (Ctrl-C to stop)")
-    last = 0.0
+    last, warned = 0.0, False
     try:
         while True:
             loop.run_for(1.0, log)
             if time.time() - last > STATUS_EVERY:
                 log(summary(node, shelf))
                 last = time.time()
+                quiet = hub.stats["recv"] == getattr(hub, "_last_recv", -1)
+                hub._last_recv = hub.stats["recv"]
+                if quiet and not warned:
+                    log("No news from the hotel for a minute. If its address changed, send /seed to the "
+                        "Hilbertx bot and run: hilbertx seed --join <new address>")
+                warned = quiet
     except KeyboardInterrupt:
         log("stopped")
 

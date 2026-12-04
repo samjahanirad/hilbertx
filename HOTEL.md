@@ -129,6 +129,16 @@ most 20 MB, so a Telegram shelf only takes rooms up to 20 MB.
    (`POST /hx`) and long-polls its mailbox (`POST /pull`, named by a client id + secret). Its
    archive location is `<hub>/relay/<client>/<sha>`: the hub asks the seeder for the file and the
    seeder uploads it (`POST /give/<rid>`), so receptionists can check it like any other copy.
+   On the chain the location is `tg://<seeder>/<sha>` ("in that seeder's Telegram channel"): every
+   node resolves it through a hub it is connected to (`agents.RELAY_BASES`), so the chain never holds
+   a hub address that can change. `GET /file/<sha>` on a hub also falls back to a connected seeder
+   that holds the room, and seeders copy new rooms from `<hub>/file/<sha>` when the original source
+   is not reachable from the internet. At most 8 relays run at once.
+
+**Public address.** `"tunnel": true` in run.json makes `hotel_node.py run` start a free Cloudflare
+quick tunnel (`cloudflared tunnel --url http://127.0.0.1:7700`): no account, no router change, a random
+`*.trycloudflare.com` address that is new at every start. The bot's `/seed` shows the current address
+with the four steps; a seeder that hears nothing for a minute says where to get the new one.
 
 The public hub relays messages from a seeder to the other seeders and to its peers, and from peers
 to its seeders (never peer to peer, so nothing loops). The front desk itself can use the archive
@@ -141,7 +151,7 @@ archived room is then posted to that public channel, one per block, with a butto
 bot on that room (`t.me/<bot>?start=r12`). Watching in the Feed costs nobody anything: Telegram
 serves it.
 
-Tests: `tests/hotel_seed_test.py` (28 checks: the channel shelf, first-run setup, a seeder that
+Tests: `tests/hotel_seed_test.py` (30 checks: the channel shelf, first-run setup, a seeder that
 only pulls from a real HTTP hub, archives into its own channel, earns keys for proofs read from
 Telegram, keeps no video on disk; the Feed and its deep link).
 
@@ -166,6 +176,8 @@ Telegram, keeps no video on disk; the Feed and its deep link).
 * **Telegram shelves depend on Telegram.** A channel shelf is only as safe as that bot and channel;
   the hotel's answer is many seeders with their own bots and channels (3 copies per room), plus
   disk housekeepers. Bots can only download files up to 20 MB (a self-hosted Bot API server lifts that).
+* **Quick tunnels change address.** After a restart seeders need the new address (`/seed`); a fixed
+  address needs a Cloudflare account and a domain (named tunnel), or a server with a public IP.
 * **The relay hub sees seeder traffic.** Seeders behind routers go through a public hub; it can delay
   or drop their messages (never forge them: everything is signed). Several public hubs are the fix.
 * **One computer today.** With all 4 receptionists on one laptop the hotel works but is not yet

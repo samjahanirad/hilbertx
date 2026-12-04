@@ -151,6 +151,7 @@ def part_c():
     hub.shelves.append(dshelf)
     desk = FrontDesk(dnode, desk_api, {"data_dir": os.path.join(d, "desk"), "salt": "s", "archive_chat_id": ARCHIVE,
                                        "operators": [999]}, dshelf, log=quiet)
+    desk.hub_url = lambda: "https://words-here.trycloudflare.com"
     for n in nodes + [dnode]:
         n.start()
 
@@ -200,7 +201,8 @@ def part_c():
     ok = run(lambda: (seeder_claim() or {}).get("status") == "accepted", 120)
     c = seeder_claim() or {}
     check("the seeder archives the room and the receptionists accept its copy", ok, str(c.get("status")))
-    check("its location is the relay on the public hub", c.get("location", "").startswith(f"{url}/relay/S-"))
+    check("its location is tg://<seeder>/<sha>: in its channel, reachable through any hub (no address on the chain)",
+          c.get("location", "") == f"tg://{cfg['client']}/{sha}", c.get("location"))
     check("the seeder's copy lives in its own channel", sshelf.has(sha) and any(
         "document" in m for m in tg.chats[SHELF]["msgs"].values()))
     check("no video on the seeder's computer", not files_in(sd), str(files_in(sd)))
@@ -212,6 +214,13 @@ def part_c():
         check("anyone can fetch the seeder's copy through the hub, SHA-checked", file_sha256(got) == sha)
     except Exception as e:
         check("anyone can fetch the seeder's copy through the hub, SHA-checked", False, repr(e))
+    dshelf.delete(sha)
+    got2 = os.path.join(d, "via-hub-file.mp4")
+    try:
+        fetch(f"{url}/file/{sha}", got2, os.path.getsize(v))
+        check("hub /file/<sha> finds a seeder that has it when the hub itself has no copy", file_sha256(got2) == sha)
+    except Exception as e:
+        check("hub /file/<sha> finds a seeder that has it when the hub itself has no copy", False, repr(e))
     check("archiving earned keys", nodes[0].state.account(me)["balance"] >= 10,
           str(nodes[0].state.account(me)["balance"]))
 
@@ -234,6 +243,13 @@ def part_c():
     run(lambda: len(tg.inbox[222]) > k + 1, 20)
     vids = [m for _, m in tg.inbox[222][k:] if m.get("video")]
     check("tapping it (/start r1) shows room #1", vids and "Hilbertx #1" in vids[0].get("caption", ""))
+
+    k = len(tg.inbox[333])
+    tg.user_send("deskbot", 333, text="/seed")
+    run(lambda: len(tg.inbox[333]) > k, 10)
+    t = (tg.inbox[333][-1][1].get("text") or "") if tg.inbox[333] else ""
+    check("/seed explains the 4 steps with the hotel's current address",
+          "@BotFather" in t and "hilbertx seed --join https://words-here.trycloudflare.com" in t and "pip install" in t, t)
 
     stop.set()
     hub.close()

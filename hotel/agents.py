@@ -17,6 +17,9 @@ from .crypto import file_sha256, b64
 from .state import challenge, description_problem, location_problem
 
 FETCH_TIMEOUT = 60
+# Hubs that can relay tg://<seeder>/<sha> locations (a seeder's copy in its Telegram channel).
+# Set at start-up: our own hub on a hotel computer, the --join hub on a seeder.
+RELAY_BASES = []
 
 
 # ---------------------------------------------------------------- files
@@ -41,7 +44,19 @@ def file_url(path):
 
 
 def fetch(location, dest, max_size):
-    """Download `location` to `dest`, never more than max_size bytes. Raises on failure."""
+    """Download `location` to `dest`, never more than max_size bytes. Raises on failure.
+    tg://<seeder>/<sha> is fetched through a hub that relays to that seeder (RELAY_BASES)."""
+    if location.startswith("tg://"):
+        parts = location[5:].split("/")
+        if len(parts) != 2 or not RELAY_BASES:
+            raise ValueError("no hub to reach " + location[:40])
+        err = None
+        for base in RELAY_BASES:
+            try:
+                return fetch(f"{base.rstrip('/')}/relay/{parts[0]}/{parts[1]}", dest, max_size)
+            except Exception as e:
+                err = e
+        raise err
     if location.startswith("file://"):
         src = urllib.parse.unquote(location[len("file://"):])
         if os.name == "nt" and src.startswith("/") and len(src) > 2 and src[2] == ":":
@@ -256,8 +271,10 @@ class Guest:
 class Housekeeper:
     MAX_PER_BLOCK = 3
 
-    def __init__(self, node, storage, tmp, describe=None, enabled=True):
+    def __init__(self, node, storage, tmp, describe=None, enabled=True, extra_sources=None):
+        """extra_sources(room) -> more places to copy a room from (a seeder adds its hub's /file/<sha>)."""
         self.node, self.wallet, self.store, self.tmp = node, node.wallet, storage, tmp
+        self.extra_sources = extra_sources or (lambda room: [])
         self.describe = describe or (lambda room: room["description"])
         self.enabled = enabled
         self.tried = set()
@@ -294,7 +311,7 @@ class Housekeeper:
                 continue
             self.tried.add(n)
             done += 1
-            if not self._copy(room, [room["source"]] + st.locations(n)):
+            if not self._copy(room, [room["source"]] + st.locations(n) + self.extra_sources(room)):
                 self.node.log(self.node.name, f"housekeeper: could not get a valid copy of room #{n}")
                 continue
             desc = self.describe(room)

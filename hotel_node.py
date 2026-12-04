@@ -11,7 +11,10 @@ and the Telegram front desk if a node has a "telegram" section. Keys stay in <di
 import argparse
 import json
 import os
+import re
 import secrets
+import subprocess
+import threading
 import shutil
 import sys
 import time
@@ -20,6 +23,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 sys.stdout.reconfigure(encoding="utf-8")
 
+from hotel import agents  # noqa: E402
 from hotel.agents import Housekeeper, Receptionist, Storage, TelegramShelf  # noqa: E402
 from hotel.crypto import file_sha256  # noqa: E402
 from hotel.crypto import Key, address  # noqa: E402
@@ -95,6 +99,10 @@ def cmd_run(a):
     loop = RealLoop()
     hub = Hub(loop, listen=tuple(run["listen"]) if run.get("listen") else None, peers=run.get("peers", []), log=log)
     hub.genesis = genesis                       # served at /genesis so seeders can join
+    if hub.port:
+        agents.RELAY_BASES[:] = [f"http://127.0.0.1:{hub.port}"]   # our receptionists reach seeders here
+    public = {"url": run.get("public_hub")}
+    tunnel = start_tunnel(hub.port, public, log) if run.get("tunnel") and hub.port else None
     nodes, desk = [], None
     for spec in run["nodes"]:
         key = Key.load(p(d, spec["key"]))
@@ -135,6 +143,7 @@ def cmd_run(a):
                 render = lambda src, dst, n: watermark(src, dst, n, handle)  # noqa: E731
             desk = FrontDesk(node, api, dict(tg, data_dir=p(d, "data", spec["name"])), shelf, log=log,
                              render=render)
+            desk.hub_url = lambda: public["url"]
             me = api.get_me()
             log(f"front desk = @{me.get('username')}")
     for n in nodes:
@@ -162,6 +171,32 @@ def cmd_run(a):
                     last_excel = time.time()       # open in Excel right now: try again later
     except KeyboardInterrupt:
         log("stopped")
+    finally:
+        if tunnel:
+            tunnel.terminate()
+
+
+def start_tunnel(port, public, log):
+    """A free Cloudflare quick tunnel to our hub (no account, no router change). Its address is new
+    at every start; the bot's /seed always shows the current one. Needs cloudflared on PATH
+    (or CLOUDFLARED_BIN)."""
+    exe = os.environ.get("CLOUDFLARED_BIN") or shutil.which("cloudflared")
+    if not exe:
+        log("tunnel: cloudflared not found, no public address")
+        return None
+    proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="replace")
+
+    def watch():
+        for line in proc.stderr:
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+            if m and public["url"] != m.group(0):
+                public["url"] = m.group(0)
+                log(f"tunnel: public address {public['url']}")
+        log("tunnel: cloudflared stopped")
+    threading.Thread(target=watch, daemon=True).start()
+    return proc
 
 
 def move_to_telegram(disk, shelf, log):
