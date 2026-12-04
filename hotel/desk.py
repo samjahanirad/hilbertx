@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import shutil
 import time
@@ -27,13 +28,17 @@ from .state import description_problem
 
 UPLOAD_BTN = {"text": "📤 Upload", "callback_data": "up"}
 CANCEL_BTN = {"text": "✖ Cancel", "callback_data": "cancel"}
-UPLOAD_MENU = {"inline_keyboard": [[UPLOAD_BTN]]}
+WATCH_BTN = {"text": "▶️ Watch", "callback_data": "watch"}
+UPLOAD_MENU = {"inline_keyboard": [[UPLOAD_BTN, WATCH_BTN]]}          # the main menu
+WATCH_MENU = {"inline_keyboard": [[{"text": "🆕 Latest", "callback_data": "latest"},
+                                   {"text": "🎲 Random", "callback_data": "random"}],
+                                  [CANCEL_BTN]]}
 CANCEL_MENU = {"inline_keyboard": [[CANCEL_BTN]]}
 CONFIRM_MENU = {"inline_keyboard": [[UPLOAD_BTN, CANCEL_BTN]]}
 MB = 1024 * 1024
 ROOM_RE = re.compile(r"^#?\s*(\d{1,9})$")
 WELCOME = ("🛎 Welcome to Hilbertx — Hilbert's Hotel, where every video gets its own room.\n\n"
-           "Tap 📤 Upload to check a video in. Type a room number (like 12) to watch one.")
+           "Tap 📤 Upload to check a video in, or ▶️ Watch to see one.")
 
 
 class FrontDesk:
@@ -111,6 +116,8 @@ class FrontDesk:
             cb = u["callback_query"]
             self.api.answer_callback(cb["id"])
             chat, mid, data = cb["message"]["chat"]["id"], cb["message"].get("message_id"), cb.get("data", "")
+            if any(k in cb["message"] for k in ("video", "animation", "document")):
+                mid = None          # a button under a video: answer below it, never overwrite the video
             tg_id = cb.get("from", {}).get("id", chat)
             if data == "up":
                 pending = self.st["confirm"].pop(str(chat), None)
@@ -124,6 +131,15 @@ class FrontDesk:
             if data == "cancel":
                 self._forget(chat)
                 return self.show(chat, mid, "Cancelled.", UPLOAD_MENU)
+            if data == "watch":
+                return self.show(chat, mid, self.watch_prompt(), WATCH_MENU)
+            if data in ("latest", "random"):
+                rooms = self.archived()
+                if not rooms:
+                    return self.show(chat, mid, "No videos in the hotel yet. Be the first: tap 📤 Upload.",
+                                     UPLOAD_MENU)
+                self.drop(chat, mid)
+                return self.deliver(chat, rooms[-1] if data == "latest" else random.choice(rooms))
             if data.startswith("w:") and data[2:].isdigit():
                 return self.watch(chat, int(data[2:]))
             return
@@ -157,8 +173,7 @@ class FrontDesk:
             return self.watch(chat, int(m.group(1)))
         if chat in self.st["upload"]:
             return self.reply(chat, "Waiting for a video… send one, or tap Cancel.", CANCEL_MENU)
-        return self.reply(chat, "Tap 📤 Upload to check a video in, or type a room number to watch one.",
-                          UPLOAD_MENU)
+        return self.reply(chat, "Tap 📤 Upload to check a video in, or ▶️ Watch to see one.", UPLOAD_MENU)
 
     def _forget(self, chat):
         if chat in self.st["upload"]:
@@ -276,6 +291,28 @@ class FrontDesk:
             return self.reply(chat, f"Room #{number} {word}.", UPLOAD_MENU)
         return self.deliver(chat, room)
 
+    def archived(self):
+        return [r for r in self.node.state.d["rooms"] if r["status"] == "archived"]
+
+    def watch_prompt(self):
+        rooms = self.archived()
+        if not rooms:
+            return "No videos in the hotel yet. Be the first: tap 📤 Upload."
+        return (f"▶️ Type a room number (1–{rooms[-1]['number']}), or pick one:")
+
+    def video_menu(self, room):
+        """◀ / ▶ to the neighbouring archived rooms, then the main buttons."""
+        n = room["number"]
+        rooms = [r["number"] for r in self.archived()]
+        prev = max((x for x in rooms if x < n), default=None)
+        nxt = min((x for x in rooms if x > n), default=None)
+        nav = []
+        if prev:
+            nav.append({"text": f"◀ #{prev}", "callback_data": f"w:{prev}"})
+        if nxt:
+            nav.append({"text": f"#{nxt} ▶", "callback_data": f"w:{nxt}"})
+        return {"inline_keyboard": ([nav] if nav else []) + [[UPLOAD_BTN, WATCH_BTN]]}
+
     def caption(self, room, intro=None):
         text = f"Hilbertx #{room['number']} · {room['description']}"
         return (intro + "\n" + text if intro else text)[:1024]
@@ -286,7 +323,7 @@ class FrontDesk:
         if mid and self.archive:
             try:
                 return self.api.copy_message(chat, self.archive, mid, caption=self.caption(room, intro),
-                                             reply_markup=UPLOAD_MENU)
+                                             reply_markup=self.video_menu(room))
             except Exception as e:
                 self.log("desk: rendition gone, making it again:", repr(e))
         src = self.local_copy(room)
@@ -304,8 +341,8 @@ class FrontDesk:
                 self.st["rendition"][n] = m["message_id"]
                 self.save()
                 return self.api.copy_message(chat, self.archive, m["message_id"],
-                                             caption=self.caption(room, intro), reply_markup=UPLOAD_MENU)
-            return self.api.send_video(chat, out, caption=self.caption(room, intro), reply_markup=UPLOAD_MENU)
+                                             caption=self.caption(room, intro), reply_markup=self.video_menu(room))
+            return self.api.send_video(chat, out, caption=self.caption(room, intro), reply_markup=self.video_menu(room))
         finally:
             for p in (out, src if src.startswith(self.tmp) else None):
                 if p and os.path.exists(p):

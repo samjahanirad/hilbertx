@@ -110,8 +110,8 @@ def part_a():
     tg.user_send("deskbot", ANNA, text="/start")
     wait_for(lambda: len(tg.inbox[ANNA]) >= 1, 10)
     hello = tg.inbox[ANNA][-1][1]
-    check("/start: welcome + only the Upload button", "Hilbert's Hotel" in hello["text"]
-          and hello["reply_markup"]["inline_keyboard"] == [[{"text": "📤 Upload", "callback_data": "up"}]])
+    check("/start: welcome + two glass buttons, Upload and Watch", "Hilbert's Hotel" in hello["text"]
+          and [b["callback_data"] for b in hello["reply_markup"]["inline_keyboard"][0]] == ["up", "watch"])
     press(ANNA, "up", hello)
     tg.user_send("deskbot", ANNA, video=v[0], caption="Canal walk in the old town at sunset")
     ok = wait_for(lambda: videos(tg, ANNA), 200)
@@ -142,6 +142,29 @@ def part_a():
     tg.user_send("deskbot", BEN, text="Street food market on Saturday")
     ok = wait_for(lambda: videos(tg, BEN), 200)
     check("Ben's video → room #2, delivered", ok and "room #2" in (videos(tg, BEN)[0].get("caption") or ""))
+
+    k = len(tg.inbox[BEN])
+    menu_msg = tg.inbox[BEN][-1][1]
+    press(BEN, "watch", menu_msg)
+    wait_for(lambda: any("Type a room number" in t for t in api.shown[BEN][-1:]), 10)
+    check("▶️ Watch → asks for a room number, offers Latest / Random",
+          "Type a room number (1–2)" in api.shown[BEN][-1], api.shown[BEN][-1])
+    press(BEN, "latest", menu_msg)
+    wait_for(lambda: videos(tg, BEN, k), 20)
+    got = videos(tg, BEN, k)
+    check("🆕 Latest → the newest room (#2)", got and "Hilbertx #2" in got[0].get("caption", ""))
+    nav = [b["callback_data"] for b in got[0]["reply_markup"]["inline_keyboard"][0]] if got else []
+    check("under a video: ◀ #1 to browse to the previous room", nav == ["w:1"], str(nav))
+    k = len(tg.inbox[BEN])
+    press(BEN, "w:1", got[0])
+    wait_for(lambda: videos(tg, BEN, k), 20)
+    got = videos(tg, BEN, k)
+    nav = [b["callback_data"] for b in got[0]["reply_markup"]["inline_keyboard"][0]] if got else []
+    check("◀ opens room #1, which offers #2 ▶", got and "Hilbertx #1" in got[0]["caption"] and nav == ["w:2"], str(nav))
+    k = len(tg.inbox[BEN])
+    press(BEN, "random", menu_msg)
+    wait_for(lambda: videos(tg, BEN, k), 20)
+    check("🎲 Random → some archived room", bool(videos(tg, BEN, k)))
 
     k = len(tg.inbox[BEN])
     tg.user_send("deskbot", BEN, text="1")
