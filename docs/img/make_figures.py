@@ -49,13 +49,13 @@ b += arrow(298, 52, 338, 52) + text(318, 45, "archive", "t s")
 b += arrow(338, 92, 298, 92, dashed=True) + text(318, 85, "location", "t s")
 b += group(340, 6, 124, 128, "Housekeepers")
 b += box(352, 24, 100, 22, "Copy A") + box(352, 52, 100, 22, "Copy B") + box(352, 80, 100, 22, "Copy C")
-b += text(402, 124, "prove storage each epoch", "t s")
+b += text(402, 124, "prove they still have it", "t s")
 b += arrow(464, 52, 504, 52) + text(484, 45, "download", "t s")
 b += arrow(504, 92, 464, 92, dashed=True) + text(484, 85, "+10 keys", "t s")
 b += group(506, 6, 128, 128, "Receptionists")
 b += box(518, 26, 48, 26, "R1") + box(574, 26, 48, 26, "R2") + box(518, 60, 48, 26, "R3") + box(574, 60, 48, 26, "R4")
-b += text(570, 104, "check SHA, root,", "t s") + text(570, 114, "format, description", "t s")
-b += text(570, 126, "&gt; 2/3 valid = accepted", "t s")
+b += text(570, 110, "check the copy", "t s")
+b += text(570, 124, "&gt; 2/3 agree = accepted", "t s")
 save("fig1-journey.svg", 638, 138, b)
 
 # ---- Figure 2: proof of storage
@@ -68,9 +68,8 @@ for i, x in enumerate(xs):
     b += arrow(x + 29, 132, x + 29, 113)
     b += arrow(x + 29, 90, 75 if i < 2 else 225, 71)
 b += arrow(75, 48, 140, 29) + arrow(225, 48, 160, 29)
-b += text(150, 170, "challenge = chunk H(seed ‖ claim) mod n, seed = last block hash", "t s")
-b += text(150, 181, "proof = the chunk + bold hashes (a few KB), checked against the root", "t s")
-save("fig2-proof.svg", 300, 186, b)
+b += text(150, 172, "proof = 1 random piece + the bold hashes", "t s")
+save("fig2-proof.svg", 300, 180, b)
 
 # ---- Figure 3: consensus and blocks
 xs = [6, 80, 154, 228]
@@ -80,14 +79,13 @@ for x, lab in zip(xs, ("Propose", "Prevote", "Precommit", "Commit")):
 for x in xs[:3]:
     b += arrow(x + 66, 25, x + 74, 25)
 b += text(150, 9, "&gt; 2/3", "t s") + text(224, 9, "&gt; 2/3", "t s")
-b += f'<path d="M187,37 C187,64 39,64 39,38" class="l d"/>' + text(113, 70, "timeout: next round", "t s")
 for x, n in ((6, 42), (160, 43)):
-    b += group(x, 80, 134, 100, f"Block {n}")
-    b += box(x + 10, 96, 114, 18, "Prev block hash") + box(x + 10, 118, 114, 18, "State root")
-    b += box(x + 10, 140, 114, 18, "Check-ins, votes, proofs")
-    b += text(x + 67, 173, "signed by 3 of 4", "t s")
-b += arrow(140, 105, 168, 105)
-save("fig3-consensus.svg", 300, 186, b)
+    b += group(x, 50, 134, 100, f"Block {n}")
+    b += box(x + 10, 66, 114, 18, "Prev block hash") + box(x + 10, 88, 114, 18, "State root")
+    b += box(x + 10, 110, 114, 18, "Check-ins, votes, proofs")
+    b += text(x + 67, 143, "signed by 3 of 4", "t s")
+b += arrow(140, 75, 168, 75)
+save("fig3-consensus.svg", 300, 154, b)
 
 # ---- Figure 4: what people see
 b = ""
