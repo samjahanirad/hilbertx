@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import sys
 import time
 
@@ -19,7 +20,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 sys.stdout.reconfigure(encoding="utf-8")
 
-from hotel.agents import Housekeeper, Receptionist, Storage  # noqa: E402
+from hotel.agents import Housekeeper, Receptionist, Storage, TelegramShelf  # noqa: E402
+from hotel.crypto import file_sha256  # noqa: E402
 from hotel.crypto import Key, address  # noqa: E402
 from hotel.excel import export_all  # noqa: E402
 from hotel.hub import Hub, RealLoop  # noqa: E402
@@ -58,7 +60,7 @@ def cmd_init(a):
     nodes.append({"name": "desk", "key": "keys/desk.key", "housekeeper": True,
                   "telegram": {"token_file": a.token_file or "", "handle": a.handle, "archive_chat_id": a.archive,
                                "operators": a.operator, "max_mb": 20, "watermark": True,
-                               "salt": secrets.token_hex(16)}})
+                               "store_in_telegram": True, "salt": secrets.token_hex(16)}})
     genesis = {"chain_id": a.chain, "time": int(time.time() * 1000), "validators": vals, "accounts": {},
                "params": {"free_checkins": a.free_checkins}}
     save_json(p(d, "genesis.json"), genesis)
@@ -92,6 +94,7 @@ def cmd_run(a):
 
     loop = RealLoop()
     hub = Hub(loop, listen=tuple(run["listen"]) if run.get("listen") else None, peers=run.get("peers", []), log=log)
+    hub.genesis = genesis                       # served at /genesis so seeders can join
     nodes, desk = [], None
     for spec in run["nodes"]:
         key = Key.load(p(d, spec["key"]))
@@ -103,19 +106,28 @@ def cmd_run(a):
         tmp = p(d, "data", spec["name"], "tmp")
         if spec.get("receptionist"):
             Receptionist(node, tmp, deep=True)
-        shelf = None
-        if spec.get("housekeeper") or spec.get("telegram"):
-            shelf = Storage(p(d, "data", spec["name"], "shelf"), run.get("public_url"))
-            hub.shelves.append(shelf)
-        if spec.get("housekeeper"):
-            Housekeeper(node, shelf, tmp)
         tg = spec.get("telegram")
+        api = None
         if tg and tg.get("token_file"):
             from hilbert.tg import BotAPI
-            from hotel.desk import FrontDesk
             token_file = tg["token_file"] if os.path.isabs(tg["token_file"]) else p(d, tg["token_file"])
             with open(token_file, encoding="utf-8") as f:
                 api = BotAPI(f.read().strip())
+        shelf = None
+        if spec.get("housekeeper") or spec.get("telegram"):
+            disk = Storage(p(d, "data", spec["name"], "shelf"), run.get("public_url"))
+            shelf = disk
+            if api and tg.get("store_in_telegram") and tg.get("archive_chat_id"):
+                base = (run.get("public_url") or "").rstrip("/")
+                shelf = TelegramShelf(api, tg["archive_chat_id"], p(d, "data", spec["name"], "shelf.json"),
+                                      p(d, "data", spec["name"], "shelf-tmp"),
+                                      location_base=f"{base}/file/" if base else None)
+                move_to_telegram(disk, shelf, log)
+            hub.shelves.append(shelf)
+        if spec.get("housekeeper"):
+            Housekeeper(node, shelf, tmp)
+        if api:
+            from hotel.desk import FrontDesk
             render = None
             if tg.get("watermark", True):
                 from hilbert.media import watermark
@@ -150,6 +162,26 @@ def cmd_run(a):
                     last_excel = time.time()       # open in Excel right now: try again later
     except KeyboardInterrupt:
         log("stopped")
+
+
+def move_to_telegram(disk, shelf, log):
+    """Old videos on disk -> the Telegram shelf. A file is deleted here only after it came back
+    from Telegram with the same SHA-256."""
+    for sha in disk.shas():
+        if not shelf.has(sha):
+            tmp = os.path.join(shelf.tmp, sha + ".move")
+            shutil.copyfile(disk.path(sha), tmp)
+            shelf.put(tmp, sha)
+        back = shelf.local(sha)
+        try:
+            ok = back is not None and file_sha256(back) == sha
+        finally:
+            shelf.release(back)
+        if ok:
+            disk.delete(sha)
+            log(f"shelf: {sha[:12]}… now kept in Telegram, removed from this computer")
+        else:
+            log(f"shelf: {sha[:12]}… could not be verified in Telegram, kept on disk")
 
 
 def cmd_export(a):

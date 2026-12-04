@@ -62,9 +62,8 @@ class BotAPI:
     def get_me(self):
         return self.call("getMe")
 
-    def get_updates(self, offset=None, timeout=25):
-        return self.call("getUpdates", offset=offset, timeout=timeout,
-                         allowed_updates=["message", "callback_query", "channel_post"])
+    def get_updates(self, offset=None, timeout=25, allowed=("message", "callback_query", "channel_post")):
+        return self.call("getUpdates", offset=offset, timeout=timeout, allowed_updates=list(allowed))
 
     def send_message(self, chat_id, text, reply_markup=None, parse_mode=None, reply_to=None):
         return self.call("sendMessage", chat_id=chat_id, text=text, reply_markup=reply_markup,
@@ -75,8 +74,9 @@ class BotAPI:
         return self.call("sendVideo", files={"video": path}, chat_id=chat_id, caption=caption,
                          reply_markup=reply_markup, supports_streaming=True)
 
-    def send_document(self, chat_id, path, caption=None):
-        return self.call("sendDocument", files={"document": path}, chat_id=chat_id, caption=caption)
+    def send_document(self, chat_id, path, caption=None, disable_content_type_detection=None):
+        return self.call("sendDocument", files={"document": path}, chat_id=chat_id, caption=caption,
+                         disable_content_type_detection=disable_content_type_detection)
 
     def copy_message(self, chat_id, from_chat_id, message_id, caption=None, reply_markup=None):
         return self.call("copyMessage", chat_id=chat_id, from_chat_id=from_chat_id,

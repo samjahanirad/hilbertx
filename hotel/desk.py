@@ -1,9 +1,10 @@
 """The front desk: the Telegram bot people talk to.
 
-People only see two glass buttons (📤 Upload / ✖ Cancel) and can type a room number to watch.
+People only see two glass buttons (📤 Upload / ▶️ Watch) and can type a room number to watch.
 Behind the desk everything is the hotel:
 
-  video in  -> SHA-256 + Merkle root -> the desk keeps a copy on its shelf (it is the "source")
+  video in  -> SHA-256 + Merkle root -> the desk keeps a copy on its shelf (a folder, or the archive
+               channel when the shelf is a TelegramShelf) - that copy is the "source"
             -> a check-in transaction signed with the person's own hotel key -> room #N
             -> housekeepers archive it, receptionists accept it -> the video comes back
                watermarked with #N, and anyone can watch it by typing N.
@@ -57,7 +58,9 @@ class FrontDesk:
         self.max_bytes = int(cfg.get("max_mb", 20)) * MB
         self.operators = set(cfg.get("operators", []))
         self.path = os.path.join(self.dir, "desk.json")
-        self.st = {"offset": None, "upload": [], "confirm": {}, "desc": {}, "track": {}, "rendition": {}}
+        self.st = {"offset": None, "upload": [], "confirm": {}, "desc": {}, "track": {}, "rendition": {},
+                   "feed_chat": cfg.get("feed_chat_id"), "feed": []}
+        self._username = None
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
                 self.st.update(json.load(f))
@@ -161,6 +164,11 @@ class FrontDesk:
             return self.got_description(chat, text)
         if text.lower() in ("/start", "/help"):
             return self.reply(chat, WELCOME, UPLOAD_MENU)
+        deep = re.match(r"^/start r(\d{1,9})$", text)
+        if deep:                                  # t.me/<bot>?start=r12 from a Feed post
+            return self.watch(chat, int(deep.group(1)))
+        if text.lower().split(" ")[0] == "/feed" and tg_id in self.operators:
+            return self.set_feed(chat, text[5:].strip())
         if text.lower() == "/keys":
             return self.keys(chat, tg_id)
         if text.lower() == "/cancel":
@@ -276,6 +284,7 @@ class FrontDesk:
                 del self.st["track"][sha]
                 self.drop(t["chat"], t["sid"])
                 self.deliver(t["chat"], room, f"✅ Archived in room #{room['number']}.")
+        self.post_feed()
         self.save()
 
     # ---------------------------------------------------------------- watching
@@ -318,40 +327,56 @@ class FrontDesk:
         return (intro + "\n" + text if intro else text)[:1024]
 
     def deliver(self, chat, room, intro=None):
-        n = str(room["number"])
-        mid = self.st["rendition"].get(n)
+        cap, menu = self.caption(room, intro), self.video_menu(room)
+        mid = self.st["rendition"].get(str(room["number"]))
         if mid and self.archive:
             try:
-                return self.api.copy_message(chat, self.archive, mid, caption=self.caption(room, intro),
-                                             reply_markup=self.video_menu(room))
+                return self.api.copy_message(chat, self.archive, mid, caption=cap, reply_markup=menu)
             except Exception as e:
                 self.log("desk: rendition gone, making it again:", repr(e))
+
+        def use(mid, out):
+            if mid:
+                return self.api.copy_message(chat, self.archive, mid, caption=cap, reply_markup=menu)
+            return self.api.send_video(chat, out, caption=cap, reply_markup=menu)
+        made = self.with_rendition(room, use)
+        if made is None:
+            return self.reply(chat, f"Room #{room['number']}: no housekeeper is reachable right now. "
+                                    "Try again later.", UPLOAD_MENU)
+        return made
+
+    def with_rendition(self, room, use):
+        """Make room's 9:16 copy once (posted to the archive channel, if any) and call
+        use(archive_message_id or None, local_file). None when no copy of the original is reachable."""
+        n = str(room["number"])
         src = self.local_copy(room)
         if not src:
-            return self.reply(chat, f"Room #{n}: no housekeeper is reachable right now. Try again later.",
-                              UPLOAD_MENU)
+            return None
         out = os.path.join(self.tmp, f"Hilbertx-{n}.mp4")
         try:
             if self.render:
                 self.render(src, out, room["number"])
             else:
                 shutil.copyfile(src, out)
+            mid = None
             if self.archive:
                 m = self.api.send_video(self.archive, out, caption=self.caption(room))
-                self.st["rendition"][n] = m["message_id"]
+                mid = self.st["rendition"][n] = m["message_id"]
                 self.save()
-                return self.api.copy_message(chat, self.archive, m["message_id"],
-                                             caption=self.caption(room, intro), reply_markup=self.video_menu(room))
-            return self.api.send_video(chat, out, caption=self.caption(room, intro), reply_markup=self.video_menu(room))
+            return use(mid, out)
         finally:
-            for p in (out, src if src.startswith(self.tmp) else None):
-                if p and os.path.exists(p):
-                    os.remove(p)
+            if os.path.exists(out):
+                os.remove(out)
+            self.shelf.release(src)
+            if src.startswith(self.tmp) and os.path.exists(src):
+                os.remove(src)
 
     def local_copy(self, room):
-        """The original video: from our own shelf, else from any accepted housekeeper (SHA-checked)."""
-        if self.shelf.has(room["sha256"]):
-            return self.shelf.path(room["sha256"])
+        """The original video: from our own shelf, else from any accepted housekeeper (SHA-checked).
+        The caller releases it (shelf.release + delete if it is in our tmp folder)."""
+        p = self.shelf.local(room["sha256"]) if self.shelf.has(room["sha256"]) else None
+        if p:
+            return p
         dest = os.path.join(self.tmp, room["sha256"] + ".get")
         for loc in self.node.state.locations(room["number"]):
             try:
@@ -363,6 +388,70 @@ class FrontDesk:
         if os.path.exists(dest):
             os.remove(dest)
         return None
+
+    # ---------------------------------------------------------------- the public Feed channel
+    @property
+    def username(self):
+        if self._username is None:
+            try:
+                self._username = self.api.get_me().get("username") or ""
+            except Exception:
+                return ""
+        return self._username
+
+    def set_feed(self, chat, arg):
+        """Operator: /feed @SomeChannel (the bot must be admin there), /feed off, or /feed to see it."""
+        if not arg:
+            cur = self.st.get("feed_chat")
+            return self.reply(chat, f"Feed channel: {cur or 'none'} · {len(self.st['feed'])} rooms posted.\n"
+                                    "Set it with /feed @channel (add me as admin first), or /feed off.")
+        if arg.lower() == "off":
+            self.st["feed_chat"] = None
+            self.save()
+            return self.reply(chat, "Feed off.")
+        try:
+            c = self.api.get_chat(int(arg) if re.match(r"^-?\d+$", arg) else arg)
+        except Exception:
+            return self.reply(chat, "I can't see that channel. Add me as an admin there first, then try again.")
+        self.st["feed_chat"], self.st["feed"] = c["id"], []
+        self.save()
+        self.post_feed()
+        return self.reply(chat, f"Feed = {arg}. Every archived room goes there, one per block.")
+
+    def post_feed(self):
+        """Post the next archived room that is not in the Feed yet (one per call: gentle on limits)."""
+        feed = self.st.get("feed_chat")
+        if not feed:
+            return
+        done = set(self.st["feed"])
+        room = next((r for r in self.archived() if r["number"] not in done), None)
+        if not room:
+            return
+        n = room["number"]
+        cap = self.caption(room)
+        markup = ({"inline_keyboard": [[{"text": "🛎 Open Hilbertx",
+                                         "url": f"https://t.me/{self.username}?start=r{n}"}]]}
+                  if self.username else None)
+        mid = self.st["rendition"].get(str(n))
+        try:
+            if mid and self.archive:
+                try:
+                    self.api.copy_message(feed, self.archive, mid, caption=cap, reply_markup=markup)
+                except Exception:
+                    self.st["rendition"].pop(str(n), None)     # gone: make it again next time
+                    return
+            else:
+                def use(mid, out):
+                    if mid:
+                        return self.api.copy_message(feed, self.archive, mid, caption=cap, reply_markup=markup)
+                    return self.api.send_video(feed, out, caption=cap, reply_markup=markup)
+                if self.with_rendition(room, use) is None:
+                    return
+        except Exception as e:
+            self.log("desk: feed post failed:", repr(e))
+            return
+        self.st["feed"].append(n)
+        self.save()
 
     # ---------------------------------------------------------------- info
     def keys(self, chat, tg_id):

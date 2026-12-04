@@ -86,7 +86,7 @@ runs from the same seed.
 ## Telegram front desk and running it for real
 
 People never see the machinery. The bot (`hotel/desk.py`) shows two glass buttons, 📤 Upload and
-✖ Cancel, and understands a typed room number:
+▶️ Watch (Latest / Random, then ◀ ▶ under every video to browse rooms), and understands a typed room number:
 
 1. Upload → `⏳ 1/3 Downloading` → the desk computes SHA-256 + Merkle root and keeps the original on its shelf.
 2. No (valid) caption → `✍️ Write a short description` until it passes the rules.
@@ -109,8 +109,41 @@ python hotel_node.py init --dir hotelnet/main --token-file <bot token file> --ar
 python hotel_node.py run  --dir hotelnet/main          # Excel views refresh in Database/Hotel every 30 s
 ```
 
-Tests: `tests/hotel_tg_test.py` (27 checks: the whole chat flow on a fake Telegram, two hubs over
+Tests: `tests/hotel_tg_test.py` (32 checks: the whole chat flow on a fake Telegram, two hubs over
 real HTTP, init/export).
+
+## Seeders: a bot and a channel (`hilbertx seed`)
+
+A housekeeper's shelf does not have to be a disk. `TelegramShelf` (`hotel/agents.py`) keeps every
+video as one document post in a Telegram channel (exact bytes, so the SHA-256 still matches) and
+keeps only a small index locally (sha → message id, file id, size). To answer a storage challenge
+it downloads the file for a moment, reads the one chunk, and deletes it again. Bots may download at
+most 20 MB, so a Telegram shelf only takes rooms up to 20 MB.
+
+`hilbertx seed --join <hub URL>` (`hotel/seed.py`, installed by `pip install`):
+
+1. asks for a bot token (@BotFather → /newbot) and waits until the bot is made admin of a channel
+   where it may post (the `my_chat_member` update): that channel is the shelf;
+2. makes a seeder key, fetches the hotel's genesis from `GET /genesis`;
+3. runs a node + a housekeeper whose shelf is the channel. It never listens: it posts to the hub
+   (`POST /hx`) and long-polls its mailbox (`POST /pull`, named by a client id + secret). Its
+   archive location is `<hub>/relay/<client>/<sha>`: the hub asks the seeder for the file and the
+   seeder uploads it (`POST /give/<rid>`), so receptionists can check it like any other copy.
+
+The public hub relays messages from a seeder to the other seeders and to its peers, and from peers
+to its seeders (never peer to peer, so nothing loops). The front desk itself can use the archive
+channel as its shelf (`"store_in_telegram": true` in run.json): then the laptop that runs the bot
+keeps no videos either; `hotel_node.py run` moves an old disk shelf into the channel and deletes a
+local file only after it came back from Telegram with the same SHA-256.
+
+**Feed channel.** An operator sends `/feed @SomeChannel` to the bot (bot = admin there). Every
+archived room is then posted to that public channel, one per block, with a button that opens the
+bot on that room (`t.me/<bot>?start=r12`). Watching in the Feed costs nobody anything: Telegram
+serves it.
+
+Tests: `tests/hotel_seed_test.py` (28 checks: the channel shelf, first-run setup, a seeder that
+only pulls from a real HTTP hub, archives into its own channel, earns keys for proofs read from
+Telegram, keeps no video on disk; the Feed and its deep link).
 
 ## Honest limits (read before publishing)
 
@@ -130,6 +163,11 @@ real HTTP, init/export).
   yet take their key elsewhere; export/import is a later step.
 * **HTTP is open.** Everything that arrives is signature-checked, but there is no rate limiting per
   sender yet; put the hub behind a firewall or tunnel and only open it to known peers.
+* **Telegram shelves depend on Telegram.** A channel shelf is only as safe as that bot and channel;
+  the hotel's answer is many seeders with their own bots and channels (3 copies per room), plus
+  disk housekeepers. Bots can only download files up to 20 MB (a self-hosted Bot API server lifts that).
+* **The relay hub sees seeder traffic.** Seeders behind routers go through a public hub; it can delay
+  or drop their messages (never forge them: everything is signed). Several public hubs are the fix.
 * **One computer today.** With all 4 receptionists on one laptop the hotel works but is not yet
   decentralised; it becomes so as other people run receptionists and housekeepers.
 

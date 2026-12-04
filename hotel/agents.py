@@ -5,10 +5,12 @@ Housekeeper   archive rooms automatically, keep the copy, answer storage challen
 Receptionist  inspect every archive claim (download, SHA-256, Merkle root, video format,
               description) and vote valid / invalid
 """
+import json
 import os
 import shutil
 import subprocess
 import urllib.parse
+import uuid
 
 from . import merkle
 from .crypto import file_sha256, b64
@@ -74,7 +76,12 @@ def deep_video_check(path):
 
 
 class Storage:
-    """A housekeeper's shelf: files named by their SHA-256."""
+    """A housekeeper's shelf on disk: files named by their SHA-256.
+
+    Every shelf has the same small interface: has / put / delete / location, plus
+    local(sha) -> a readable file path (or None) and release(path) when done with it."""
+
+    max_size = None
 
     def __init__(self, folder, public_url=None):
         """public_url: e.g. http://203.0.113.5:7700 when a Hub serves this shelf to other nodes."""
@@ -100,6 +107,105 @@ class Storage:
     def delete(self, sha):
         if self.has(sha):
             os.remove(self.path(sha))
+
+    def local(self, sha):
+        return self.path(sha) if self.has(sha) else None
+
+    def release(self, path):
+        pass
+
+    def shas(self):
+        return [f[:-4] for f in os.listdir(self.dir) if f.endswith(".bin")]
+
+
+class TelegramShelf:
+    """A shelf that is a Telegram channel: every video is one document post, so Telegram holds
+    the bytes and this computer keeps only a small index (sha -> message id, file id, size).
+
+    Bots can download files of at most 20 MB from Telegram, so bigger rooms are not taken.
+    local(sha) downloads the file for a moment (to answer a storage challenge or serve it);
+    release(path) deletes that temporary copy again."""
+
+    max_size = 20 * 1024 * 1024
+
+    def __init__(self, api, chat_id, index_path, tmp, location_base=None):
+        """location_base: what others use to reach this shelf, e.g. http://hub:7700/file/ or
+        https://hub.example/relay/S-abc/ ; the SHA-256 is appended."""
+        self.api, self.chat = api, chat_id
+        self.index_path, self.tmp = index_path, tmp
+        self.location_base = location_base
+        os.makedirs(tmp, exist_ok=True)
+        self.index = {}
+        if os.path.exists(index_path):
+            with open(index_path, encoding="utf-8") as f:
+                self.index = json.load(f)
+
+    def _save(self):
+        t = self.index_path + ".tmp"
+        with open(t, "w", encoding="utf-8") as f:
+            json.dump(self.index, f, indent=1)
+        os.replace(t, self.index_path)
+
+    def has(self, sha):
+        return sha in self.index
+
+    def shas(self):
+        return list(self.index)
+
+    def put(self, src, sha):
+        """Post the file to the channel, then delete it here."""
+        size = os.path.getsize(src)
+        if size > self.max_size:
+            raise ValueError("too big for a Telegram shelf (20 MB)")
+        name = os.path.join(self.tmp, sha + ".bin")       # never leak the original file name
+        if os.path.abspath(src) != os.path.abspath(name):
+            os.replace(src, name)
+        try:
+            m = self.api.send_document(self.chat, name, caption=f"Hilbertx {sha}",
+                                       disable_content_type_detection=True)
+        finally:
+            if os.path.exists(name):
+                os.remove(name)
+        doc = m.get("document") or m.get("video") or {}
+        self.index[sha] = {"message_id": m["message_id"], "file_id": doc["file_id"], "size": size}
+        self._save()
+        return sha
+
+    def location(self, sha):
+        return (self.location_base or "tg://shelf/") + sha
+
+    def delete(self, sha):
+        e = self.index.pop(sha, None)
+        if e:
+            try:
+                self.api.delete_message(self.chat, e["message_id"])
+            except Exception:
+                pass
+            self._save()
+
+    def local(self, sha):
+        e = self.index.get(sha)
+        if not e:
+            return None
+        dst = os.path.join(self.tmp, f"{sha}.{uuid.uuid4().hex[:8]}.tg")
+        try:
+            self.api.download(e["file_id"], dst)
+        except Exception as ex:
+            if os.path.exists(dst):
+                os.remove(dst)
+            if "not found" in str(ex).lower() or "wrong file_id" in str(ex).lower():
+                self.index.pop(sha, None)        # Telegram lost it: stop claiming we have it
+                self._save()
+            return None
+        if os.path.getsize(dst) != e["size"]:
+            os.remove(dst)
+            return None
+        return dst
+
+    def release(self, path):
+        if path and path.endswith(".tg") and os.path.dirname(os.path.abspath(path)) == os.path.abspath(self.tmp):
+            if os.path.exists(path):
+                os.remove(path)
 
 
 # ---------------------------------------------------------------- roles
@@ -184,6 +290,8 @@ class Housekeeper:
                 continue
             if sum(c["status"] in ("pending", "accepted") for c in claims) >= p["replicas"]:
                 continue
+            if self.store.max_size and room["size"] > self.store.max_size:
+                continue
             self.tried.add(n)
             done += 1
             if not self._copy(room, [room["source"]] + st.locations(n)):
@@ -226,7 +334,13 @@ class Housekeeper:
             if not self.store.has(room["sha256"]):
                 continue  # we lost it: the network will notice
             idx = challenge(ep["seed"], cid, room["chunks"])
-            chunk, path = merkle.file_proof(self.store.path(room["sha256"]), idx)
+            src = self.store.local(room["sha256"])
+            if not src:
+                continue  # could not read our copy (Telegram down, post deleted): no proof
+            try:
+                chunk, path = merkle.file_proof(src, idx)
+            finally:
+                self.store.release(src)
             self.proofs_sent.add((cid, ep["n"]))
             self.wallet.send("proof", {"claim": cid, "epoch": ep["n"], "index": idx,
                                        "chunk": b64(chunk), "path": path})

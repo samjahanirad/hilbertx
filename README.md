@@ -43,6 +43,25 @@ The maths is the Bitcoin toolbox: SHA-256, RFC 9162 Merkle trees, Ed25519 signat
 replay, hashcash proof-of-work against spam, plus BFT consensus and a state root in every block. Full specification
 and **honest limits**: [HOTEL.md](HOTEL.md).
 
+## Seed it (like a torrent, but on Telegram)
+
+Hold the network with your own Telegram bot and a private channel. Telegram keeps the videos in
+your channel, so your computer keeps none, and nothing needs to be opened on your router.
+
+| Step by step |
+|---|
+| 1. In Telegram open @BotFather, send `/newbot`, copy the token |
+| 2. `pip install git+https://github.com/samjahanirad/hilbertx` |
+| 3. `hilbertx seed --join <hub URL>` and paste the token |
+| 4. Make a **private channel** and add your bot as admin: that channel is your shelf |
+| 5. Your bot copies rooms that have fewer than 3 copies into your channel → **+10 keys** each |
+| 6. Every epoch the hotel asks for one random piece; your bot reads it from your channel → **+1 key** |
+| 7. Post gone or bot offline → no keys, and the room moves to another seeder |
+| 8. People upload in the bot (📤 Upload) and watch in the bot (▶️ Watch) or in the public Feed channel |
+
+`hilbertx status` shows your keys and shelf. The seeder only makes outgoing connections: it pulls its messages
+from the hub, and the hub relays file requests to it (`GET /relay/<seeder>/<sha>`).
+
 ## Run it
 
 Python 3.10+ and ffmpeg.
@@ -50,7 +69,8 @@ Python 3.10+ and ffmpeg.
 ```bash
 pip install -r requirements.txt
 python tests/hotel_test.py        # 58 checks: maths, rules, crashes, network splits, a lying receptionist
-python tests/hotel_tg_test.py     # 27 checks: the Telegram desk on a fake Telegram, real HTTP between hubs
+python tests/hotel_tg_test.py     # 32 checks: the Telegram desk on a fake Telegram, real HTTP between hubs
+python tests/hotel_seed_test.py   # 28 checks: Telegram-channel shelves, a seeder behind a router, the Feed
 python hotel_demo.py              # a whole simulated hotel in seconds + Excel views of it
 ```
 
@@ -71,7 +91,7 @@ Payment (TON) for stays is planned, not built.
 
 | Path | What |
 |---|---|
-| `hotel/` | Hilbert's Hotel: crypto, Merkle, transactions, state machine, Tendermint, node, agents, HTTP hub, Telegram desk |
+| `hotel/` | Hilbert's Hotel: crypto, Merkle, transactions, state machine, Tendermint, node, agents, HTTP hub, Telegram desk, `hilbertx seed` |
 | `hilbert/`, `hilbert.py` | v1: the Proof-of-Authority bot network ([docs/v1-bot.md](docs/v1-bot.md)); its watermarking is reused |
 | `docs/` | the paper, its figures (`docs/img/make_figures.py`) and the website |
 | `tests/` | offline test suites and the fake Telegram |

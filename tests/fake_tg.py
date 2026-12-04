@@ -101,7 +101,7 @@ class FakeBot:
     def get_me(self):
         return {"id": hash(self.username) & 0xffff, "is_bot": True, "username": self.username}
 
-    def get_updates(self, offset=None, timeout=0):
+    def get_updates(self, offset=None, timeout=0, allowed=None):
         self._up()
         q = self.net.queues[self.username]
         out = [u for u in q if offset is None or u["update_id"] >= offset]
@@ -123,7 +123,7 @@ class FakeBot:
     def send_video(self, chat_id, path, caption=None, reply_markup=None):
         return self._send(chat_id, {"video": self.net.store(self.username, path), "caption": caption})
 
-    def send_document(self, chat_id, path, caption=None):
+    def send_document(self, chat_id, path, caption=None, **kw):
         return self._send(chat_id, {"document": self.net.store(self.username, path, "document"), "caption": caption})
 
     def _get(self, from_chat_id, message_id):

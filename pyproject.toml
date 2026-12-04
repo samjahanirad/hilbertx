@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hilbertx"
+version = "0.2.0"
+description = "Hilbertx: a peer-to-peer short-video hotel on Telegram. Seed it with your own bot and channel."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = ["cryptography>=42", "requests>=2.31", "openpyxl>=3.1"]
+
+[project.urls]
+Homepage = "https://github.com/samjahanirad/hilbertx"
+
+[project.scripts]
+hilbertx = "hotel.seed:main"
+
+[tool.setuptools]
+packages = ["hotel", "hilbert"]
