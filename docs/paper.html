@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hilbertx: A Peer-to-Peer Short-Video Hotel</title>
+<style>
+  @page { size: Letter; margin: 0.5in 0.7in 0.35in 0.7in; }
+  @media print { body { zoom: 0.95; } }
+  html { background: #fff; }
+  body { font-family: "Times New Roman", Times, serif; font-size: 10pt; line-height: 1.18; color: #000;
+         max-width: 7.6in; margin: 0 auto; text-align: justify; hyphens: auto; }
+  h1 { font-size: 15pt; text-align: center; margin: 0 0 4pt; }
+  .by { text-align: center; font-size: 9.5pt; line-height: 1.22; margin-bottom: 6pt; }
+  .abs { margin: 0 0.45in 4pt; font-size: 9pt; line-height: 1.15; }
+  h2 { font-size: 10.5pt; margin: 5pt 0 1.5pt; }
+  h2 span { display: inline-block; width: 0.3in; }
+  p { margin: 0; }
+  figure { margin: 3pt 0 1pt; text-align: center; }
+  figure img { display: block; margin: 0 auto; }
+  figcaption { font-size: 8pt; margin-top: 1pt; text-align: center; }
+  .row { display: flex; justify-content: space-around; }
+  .row figure { margin: 3pt 0 0; }
+  .side { display: flex; gap: 0.18in; align-items: flex-start; }
+  .side > div { flex: 1; }
+  .side figure { margin: 6pt 0 0; flex: 0 0 2.45in; }
+</style>
+</head>
+<body>
+<h1>Hilbertx: A Peer-to-Peer Short-Video Hotel</h1>
+<div class="by">The Hilbertx Project<br>t.me/HilbertxOfficial<br>github.com/samjahanirad/hilbertx</div>
+
+<p class="abs"><b>Abstract.</b> A purely peer-to-peer short-video archive would let anyone publish a video that no
+single company can quietly remove, alter or renumber. We propose Hilbert's Hotel: each video checks in as a guest and
+receives the next room number, bound to its SHA-256 fingerprint. Independent housekeepers keep copies and must keep
+proving they still hold them; receptionists check every copy and agree on the order of all events with
+Byzantine-fault-tolerant consensus. A record signed by more than two thirds of the receptionists is final, and
+changing it would require that same supermajority to sign evidence of its own dishonesty. People never see the
+machinery: they tap Upload in Telegram, and type a room number to watch.</p>
+
+<h2><span>1.</span>Rooms</h2>
+<p>Hilbert's paradox says a hotel with infinitely many rooms always has room for one more guest. A guest submits a
+video with its SHA-256 hash, the Merkle root of its 1 KiB chunks and a description, signed with the guest's own
+Ed25519 key. The hotel gives it the next room number&nbsp;&mdash; #1, #2, #3, never a gap&nbsp;&mdash; so seeing #12
+and #14 proves #13 exists. A video already in the hotel is refused and pointed to its room.</p>
+<figure><img src="img/fig1-journey.svg" style="width:5.5in" alt="Figure 1">
+<figcaption>Figure 1: one video's journey through the hotel.</figcaption></figure>
+
+<h2><span>2.</span>Housekeepers and Proof of Storage</h2>
+<p>Anyone may run a housekeeper. It downloads a room, checks the hash, keeps the file and publishes where it can be
+fetched; up to three hold each room. Each epoch the hash of the latest block becomes a seed nobody could predict, and
+every archive must reveal chunk H(seed&nbsp;&#8214;&nbsp;claim) mod&nbsp;n with its Merkle path&nbsp;&mdash; a few
+kilobytes anyone can check against the room's root without the video. Two missed epochs mark the copy lost.</p>
+
+<h2><span>3.</span>Receptionists and Consensus</h2>
+<p>Receptionists download every claimed copy and check its size, hash, Merkle root, format and description; more than
+2/3 of their voting power accepts or rejects it. They also order all transactions in rounds of propose, prevote and
+precommit (Tendermint). A block with precommits from more than 2/3 is final at once: with
+n&nbsp;&ge;&nbsp;3f&nbsp;+&nbsp;1 receptionists the hotel survives f that crash or lie, and two conflicting signatures
+from one receptionist are the evidence that removes it. Each block carries the hash of the whole hotel state, so a node
+that computed anything differently is caught at once.</p>
+<div class="row">
+<figure><img src="img/fig2-proof.svg" style="width:2.75in" alt="Figure 2">
+<figcaption>Figure 2: proof of storage with one Merkle path.</figcaption></figure>
+<figure><img src="img/fig3-consensus.svg" style="width:2.75in" alt="Figure 3">
+<figcaption>Figure 3: a round; blocks are final with &gt; 2/3 signatures.</figcaption></figure>
+</div>
+
+<div class="side">
+<div>
+<h2><span>4.</span>Keys</h2>
+<p>An accepted archive earns 10 keys, a storage proof 1, a receptionist vote 1. Keys buy a <i>stay</i> (use beyond
+the free check-ins) or move between accounts. Each transaction carries a nonce, the network id and a small hashcash
+proof-of-work, so nothing can be replayed and spam costs CPU.</p>
+<h2><span>5.</span>What People See</h2>
+<p>A Telegram bot with two glass buttons, Upload and Cancel. After three steps the video returns in 9:16 with its
+mark&nbsp;&mdash; wordmark, @HilbertxOfficial and room number&nbsp;&mdash; jumping between top-left and bottom-right
+every four seconds, so a re-upload anywhere still names its room. Typing a number fetches that room from any
+housekeeper; the hash proves it is the original.</p>
+<h2><span>6.</span>Conclusion</h2>
+<p>We have proposed a short-video archive without a trusted owner: numbers that cannot be skipped, copies that must
+keep being proven, and receptionists whose agreement is final and whose dishonesty is self-incriminating.</p>
+</div>
+<figure><img src="img/fig4-visual.svg" style="width:2.45in" alt="Figure 4">
+<figcaption>Figure 4: the mark moves every 4 s;<br>a number opens a room.</figcaption></figure>
+</div>
+</body>
+</html>

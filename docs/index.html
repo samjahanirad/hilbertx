@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hilbertx: a peer-to-peer short-video hotel</title>
+<meta name="description" content="A short-video archive with no owner. Every video gets its own room in Hilbert's Hotel: numbered, fingerprinted, kept by independent housekeepers and checked by receptionists with BFT consensus.">
+<meta property="og:title" content="Hilbertx: every video gets its own room">
+<meta property="og:description" content="A peer-to-peer short-video hotel on Telegram. Open source.">
+<meta property="og:image" content="img/avatar.png">
+<link rel="icon" href="img/avatar.png">
+<style>
+  :root { --ink:#111; --soft:#555; --line:#d8d8d8; --cyan:#3ffffc; --pink:#ff5181; }
+  * { box-sizing: border-box; }
+  body { margin:0; color:var(--ink); background:#fff; font-family:"Times New Roman", Times, Georgia, serif;
+         font-size:19px; line-height:1.55; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+  .bar { height:4px; background:linear-gradient(90deg,var(--cyan),var(--pink)); }
+  header { text-align:center; padding: 72px 0 40px; }
+  header img { width: 300px; max-width: 70vw; }
+  h1 { font-size: 40px; line-height:1.15; margin: 22px 0 10px; font-weight: bold; }
+  .lead { font-size: 21px; color: var(--soft); max-width: 640px; margin: 0 auto 30px; }
+  .btns { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
+  .btn { font-family: Arial, Helvetica, sans-serif; font-size:15px; text-decoration:none; color:var(--ink);
+         border:1px solid var(--ink); border-radius:6px; padding:11px 20px; }
+  .btn.main { background:var(--ink); color:#fff; }
+  .btn:hover { background:#f2f2f2; } .btn.main:hover { background:#333; }
+  section { padding: 34px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 26px; margin: 0 0 12px; }
+  h2 small { font-family: Arial, sans-serif; font-size: 13px; color: var(--soft); letter-spacing: .08em;
+             text-transform: uppercase; display:block; margin-bottom: 4px; font-weight: normal; }
+  figure { margin: 22px 0 6px; text-align:center; }
+  figure img { max-width:100%; height:auto; }
+  figcaption { font-size: 15px; color: var(--soft); margin-top: 6px; }
+  .roles { display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-top: 18px; }
+  .role { border:1px solid var(--line); border-radius:8px; padding:16px 18px; }
+  .role b { display:block; font-size:20px; margin-bottom:4px; }
+  .role span { font-size:16px; color:var(--soft); }
+  .two { display:grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+  @media (max-width: 720px) { .two { grid-template-columns: 1fr; } h1 { font-size: 31px; } }
+  pre { background:#f6f6f6; border:1px solid var(--line); border-radius:6px; padding:14px 16px; overflow-x:auto;
+        font-size:14px; line-height:1.45; }
+  code { font-family: Consolas, "Courier New", monospace; }
+  .math { font-size: 17px; }
+  .math li { margin-bottom: 4px; }
+  footer { border-top:1px solid var(--line); padding: 26px 0 50px; font-size:15px; color:var(--soft); text-align:center; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<div class="bar"></div>
+<div class="wrap">
+<header>
+  <img src="img/wordmark.png" alt="Hilbertx">
+  <h1>Every video gets its own room.</h1>
+  <p class="lead">A short-video archive with no owner. Upload in Telegram; your video checks into Hilbert's Hotel,
+  gets the next room number, and is kept by people no single company controls.</p>
+  <div class="btns">
+    <a class="btn main" href="https://t.me/Hilbert_temp123_bot">Try the bot</a>
+    <a class="btn" href="Hilbertx.pdf">Read the paper (1 page)</a>
+    <a class="btn" href="https://github.com/samjahanirad/hilbertx">Source code</a>
+  </div>
+</header>
+
+<section>
+  <h2><small>The idea</small>A hotel that always has room for one more</h2>
+  <p>Hilbert's paradox says a hotel with infinitely many rooms always has room for one more guest. Hilbertx
+  works the same way: every video that checks in gets the next number (#1, #2, #3, never a gap), bound to its
+  SHA-256 fingerprint. Seeing #12 and #14 proves #13 exists. Nobody can quietly delete, swap or renumber a room.</p>
+  <figure><img src="img/fig1-journey.svg" alt="One video's journey">
+  <figcaption>One video's journey: guest → room → housekeepers → receptionists.</figcaption></figure>
+  <div class="roles">
+    <div class="role"><b>🧳 Guest</b><span>Checks a video in with its own key and gets a room number.</span></div>
+    <div class="role"><b>🧹 Housekeeper</b><span>Keeps copies, proves it still has them every epoch, earns keys.</span></div>
+    <div class="role"><b>🛎 Receptionist</b><span>Checks every copy and agrees on the order of everything.</span></div>
+  </div>
+</section>
+
+<section>
+  <h2><small>How it stays honest</small>Proof, not promises</h2>
+  <div class="two">
+    <figure><img src="img/fig2-proof.svg" alt="Proof of storage">
+    <figcaption>Each epoch a block hash picks one 1 KiB chunk; its Merkle path proves the copy still exists.</figcaption></figure>
+    <figure><img src="img/fig3-consensus.svg" alt="Consensus">
+    <figcaption>Blocks are final once more than 2/3 of receptionists sign. Liars sign their own evidence.</figcaption></figure>
+  </div>
+  <ul class="math">
+    <li><b>SHA-256</b> fingerprints and <b>RFC 9162 Merkle trees</b>: any copy can be checked against its room.</li>
+    <li><b>Ed25519</b> signatures, per-account nonces and a network id: nothing can be forged or replayed.</li>
+    <li><b>Hashcash</b> proof-of-work on every transaction: spam costs CPU.</li>
+    <li><b>Tendermint BFT</b>: with n ≥ 3f + 1 receptionists the hotel survives f that crash or lie.</li>
+  </ul>
+</section>
+
+<section>
+  <h2><small>What you see</small>Two buttons. Three steps. One number.</h2>
+  <figure><img src="img/fig4-visual.svg" alt="What people see" style="width:520px">
+  <figcaption>The video returns in 9:16 with its mark jumping corners every 4 s. Type a number to watch any room.</figcaption></figure>
+</section>
+
+<section>
+  <h2><small>Open source</small>Run a room yourself</h2>
+  <p>Python and ffmpeg. The tests simulate crashes, network splits and a lying receptionist in a few seconds.</p>
+<pre><code>git clone https://github.com/samjahanirad/hilbertx && cd hilbertx
+pip install -r requirements.txt
+python tests/hotel_test.py      # 58 checks
+python hotel_demo.py            # a whole hotel in seconds</code></pre>
+  <p>Early and not audited; today the live hotel runs on one computer. It becomes decentralised as people run
+  receptionists and housekeepers. Want to be one? Open an issue or write to
+  <a href="https://t.me/HilbertxOfficial">@HilbertxOfficial</a>.</p>
+</section>
+</div>
+<footer>
+  Hilbertx · <a href="https://t.me/HilbertxOfficial">@HilbertxOfficial</a> ·
+  <a href="https://github.com/samjahanirad/hilbertx">GitHub</a> · MIT License
+</footer>
+</body>
+</html>

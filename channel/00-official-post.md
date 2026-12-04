@@ -1,0 +1,7 @@
+🎞 Hilbertx — short videos nobody can own
+
+Today every short-video platform belongs to one company: one server, one set of rules, one button that can delete your video or your whole account. Hilbertx exists to give that freedom back. It is a short-video platform that runs on many independent Telegram bots instead of one company's servers. Anyone can post, anyone can watch, and nobody — not even us — can quietly change, fake or remove what has been archived.
+
+How does it stay honest without a central database? Bitcoin uses Proof of Work (miners spend electricity) and Ethereum uses Proof of Stake (validators lock up coins). Hilbertx uses Proof of Authority (PoA): only bots that hold a certificate signed by the Hilbertx genesis key may write, and they take turns in a fixed order. If the active bot goes silent, the next one takes over and continues with the next number. Every video gets a public number (#1, #2, #3 … never skipping) and a fingerprint (SHA-256) calculated from the video itself, and each record carries the fingerprint of the record before it, signed by the bot that wrote it. That makes a chain, like a blockchain, with no mining and no coins needed. Every bot keeps a full copy, so anyone can prove a video is genuine, see that no number is missing, and spot a fake bot: a copy-cat can borrow the name, never the keys.
+
+📤 Start: open @Hilbert_temp123_bot, tap Upload and send your video. It comes back ready for TikTok, Reels and Shorts, with its permanent Hilbertx number.

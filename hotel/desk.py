@@ -1,0 +1,345 @@
+"""The front desk: the Telegram bot people talk to.
+
+People only see two glass buttons (📤 Upload / ✖ Cancel) and can type a room number to watch.
+Behind the desk everything is the hotel:
+
+  video in  -> SHA-256 + Merkle root -> the desk keeps a copy on its shelf (it is the "source")
+            -> a check-in transaction signed with the person's own hotel key -> room #N
+            -> housekeepers archive it, receptionists accept it -> the video comes back
+               watermarked with #N, and anyone can watch it by typing N.
+
+Each Telegram user gets their own Ed25519 key, kept by this desk (users/<hmac>.key; the
+Telegram id is never stored in clear). Their keys and free check-ins live on the chain.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import time
+import uuid
+
+from .agents import describe_file, fetch
+from .crypto import Key, file_sha256
+from .node import Wallet
+from .state import description_problem
+
+UPLOAD_BTN = {"text": "📤 Upload", "callback_data": "up"}
+CANCEL_BTN = {"text": "✖ Cancel", "callback_data": "cancel"}
+UPLOAD_MENU = {"inline_keyboard": [[UPLOAD_BTN]]}
+CANCEL_MENU = {"inline_keyboard": [[CANCEL_BTN]]}
+CONFIRM_MENU = {"inline_keyboard": [[UPLOAD_BTN, CANCEL_BTN]]}
+MB = 1024 * 1024
+ROOM_RE = re.compile(r"^#?\s*(\d{1,9})$")
+WELCOME = ("🛎 Welcome to Hilbertx — Hilbert's Hotel, where every video gets its own room.\n\n"
+           "Tap 📤 Upload to check a video in. Type a room number (like 12) to watch one.")
+
+
+class FrontDesk:
+    def __init__(self, node, api, cfg, shelf, log=print, render=None):
+        """node: a hotel Node; api: BotAPI (or the test fake); shelf: agents.Storage;
+        render(src, dst, room_number) makes the watermarked copy (None = send the original)."""
+        self.node, self.api, self.cfg, self.shelf, self.log = node, api, cfg, shelf, log
+        self.render = render
+        self.dir = cfg["data_dir"]
+        self.users_dir = os.path.join(self.dir, "users")
+        self.tmp = os.path.join(self.dir, "desk-tmp")
+        os.makedirs(self.users_dir, exist_ok=True)
+        os.makedirs(self.tmp, exist_ok=True)
+        self.salt = cfg["salt"].encode()
+        self.archive = cfg.get("archive_chat_id")
+        self.max_bytes = int(cfg.get("max_mb", 20)) * MB
+        self.operators = set(cfg.get("operators", []))
+        self.path = os.path.join(self.dir, "desk.json")
+        self.st = {"offset": None, "upload": [], "confirm": {}, "desc": {}, "track": {}, "rendition": {}}
+        if os.path.exists(self.path):
+            with open(self.path, encoding="utf-8") as f:
+                self.st.update(json.load(f))
+        self.wallets = {}
+        node.listeners.append(lambda n, b: self.on_block())
+
+    # ---------------------------------------------------------------- users
+    def uid(self, tg_id):
+        return hmac.new(self.salt, str(tg_id).encode(), hashlib.sha256).hexdigest()[:24]
+
+    def wallet(self, uid):
+        if uid not in self.wallets:
+            p = os.path.join(self.users_dir, uid + ".key")
+            if not os.path.exists(p):
+                Key.generate().save(p)
+            self.wallets[uid] = Wallet(Key.load(p), self.node)
+        return self.wallets[uid]
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.st, f)
+        os.replace(tmp, self.path)
+
+    # ---------------------------------------------------------------- telegram helpers
+    def reply(self, chat, text, markup=None):
+        return self.api.send_message(chat, text, reply_markup=markup)
+
+    def show(self, chat, mid, text, markup=None):
+        if mid:
+            try:
+                return self.api.edit_message_text(chat, mid, text, reply_markup=markup)
+            except Exception:
+                pass
+        return self.reply(chat, text, markup)
+
+    def drop(self, chat, mid):
+        if mid:
+            try:
+                self.api.delete_message(chat, mid)
+            except Exception:
+                pass
+
+    # ---------------------------------------------------------------- updates
+    def tick(self, poll=1):
+        for u in self.api.get_updates(self.st["offset"], timeout=poll):
+            self.st["offset"] = u["update_id"] + 1
+            try:
+                self.handle(u)
+            except Exception as e:
+                self.log("desk: update failed:", repr(e))
+        self.save()
+
+    def handle(self, u):
+        if "callback_query" in u:
+            cb = u["callback_query"]
+            self.api.answer_callback(cb["id"])
+            chat, mid, data = cb["message"]["chat"]["id"], cb["message"].get("message_id"), cb.get("data", "")
+            tg_id = cb.get("from", {}).get("id", chat)
+            if data == "up":
+                pending = self.st["confirm"].pop(str(chat), None)
+                if pending:
+                    self.drop(chat, mid)
+                    return self.submit(chat, tg_id, pending)
+                if chat not in self.st["upload"]:
+                    self.st["upload"].append(chat)
+                return self.show(chat, mid, "📤 Send your video now, with a short description as the caption.",
+                                 CANCEL_MENU)
+            if data == "cancel":
+                self._forget(chat)
+                return self.show(chat, mid, "Cancelled.", UPLOAD_MENU)
+            if data.startswith("w:") and data[2:].isdigit():
+                return self.watch(chat, int(data[2:]))
+            return
+        msg = u.get("message")
+        if not msg or msg.get("chat", {}).get("type") != "private":
+            return
+        chat, tg_id = msg["chat"]["id"], msg.get("from", {}).get("id", msg["chat"]["id"])
+        text = (msg.get("text") or "").strip()
+        doc = msg.get("document") or {}
+        media = msg.get("video") or msg.get("animation") or (
+            doc if doc.get("mime_type", "").startswith("video/") else None)
+        if media:
+            if chat in self.st["upload"]:
+                self.st["upload"].remove(chat)
+                return self.submit(chat, tg_id, {"media": media, "caption": msg.get("caption") or ""})
+            self.st["confirm"][str(chat)] = {"media": media, "caption": msg.get("caption") or ""}
+            return self.reply(chat, "Check this video in at Hilbertx?", CONFIRM_MENU)
+        if str(chat) in self.st["desc"] and text and not text.startswith("/"):
+            return self.got_description(chat, text)
+        if text.lower() in ("/start", "/help"):
+            return self.reply(chat, WELCOME, UPLOAD_MENU)
+        if text.lower() == "/keys":
+            return self.keys(chat, tg_id)
+        if text.lower() == "/cancel":
+            self._forget(chat)
+            return self.reply(chat, "Cancelled.", UPLOAD_MENU)
+        if text.lower() == "/status" and tg_id in self.operators:
+            return self.status(chat)
+        m = ROOM_RE.match(text)
+        if m:
+            return self.watch(chat, int(m.group(1)))
+        if chat in self.st["upload"]:
+            return self.reply(chat, "Waiting for a video… send one, or tap Cancel.", CANCEL_MENU)
+        return self.reply(chat, "Tap 📤 Upload to check a video in, or type a room number to watch one.",
+                          UPLOAD_MENU)
+
+    def _forget(self, chat):
+        if chat in self.st["upload"]:
+            self.st["upload"].remove(chat)
+        self.st["confirm"].pop(str(chat), None)
+        d = self.st["desc"].pop(str(chat), None)
+        if d and not self.node.state.room_by_sha(d["sha"]) and d["sha"] not in self.st["track"]:
+            self.shelf.delete(d["sha"])
+
+    # ---------------------------------------------------------------- check-in
+    def submit(self, chat, tg_id, item):
+        media, caption = item["media"], item["caption"].strip()
+        if media.get("file_size", 0) > self.max_bytes:
+            return self.reply(chat, f"Too big. Max {self.max_bytes // MB} MB per video.", UPLOAD_MENU)
+        status = self.reply(chat, "⏳ 1/3 Downloading your video…")
+        sid = status.get("message_id")
+        part = os.path.join(self.tmp, uuid.uuid4().hex + ".part")
+        try:
+            self.api.download(media["file_id"], part)
+            info = describe_file(part)
+        except Exception as e:
+            self.log("desk: download failed:", repr(e))
+            if os.path.exists(part):
+                os.remove(part)
+            return self.show(chat, sid, "❌ Could not download that video. Please try again.", UPLOAD_MENU)
+        if not info["mime"]:
+            os.remove(part)
+            return self.show(chat, sid, "❌ That is not a video I can archive (mp4, mov, webm or mkv).", UPLOAD_MENU)
+        sha = info["sha256"]
+        room = self.node.state.room_by_sha(sha)
+        if room:
+            os.remove(part)
+            self.drop(chat, sid)
+            return self.deliver(chat, room, f"This video is already in room #{room['number']}.")
+        if sha in self.st["track"]:
+            os.remove(part)
+            return self.show(chat, sid, "⏳ This video is already checking in.")
+        if self.shelf.has(sha):
+            os.remove(part)
+        else:
+            self.shelf.put(part, sha)
+        uid = self.uid(tg_id)
+        prob = description_problem(caption, self.node.state.p) if caption else "no description yet"
+        if prob:
+            self.st["desc"][str(chat)] = {"sha": sha, "info": info, "sid": sid, "uid": uid}
+            hint = f"\n\n({prob})" if caption else ""
+            return self.show(chat, sid, "✍️ Write a short description for your video "
+                                        "(10–280 characters, at least 2 words)." + hint, CANCEL_MENU)
+        return self.checkin(chat, uid, sha, info, caption, sid)
+
+    def got_description(self, chat, text):
+        d = self.st["desc"][str(chat)]
+        prob = description_problem(text, self.node.state.p)
+        if prob:
+            return self.reply(chat, f"✍️ {prob[0].upper() + prob[1:]}. Please write it again.", CANCEL_MENU)
+        del self.st["desc"][str(chat)]
+        return self.checkin(chat, d["uid"], d["sha"], d["info"], text, d["sid"])
+
+    def checkin(self, chat, uid, sha, info, description, sid):
+        st = self.node.state
+        w = self.wallet(uid)
+        a = st.account(w.address)
+        if a["checkins"] >= st.p["free_checkins"] and not st.has_access(w.address):
+            return self.show(chat, sid, f"🔑 You have used your {st.p['free_checkins']} free check-ins. "
+                                        "More need a stay, paid with keys — keys are earned by housekeeping "
+                                        "(archiving videos for the hotel). /keys shows yours.", UPLOAD_MENU)
+        body = dict(info, description=description, source=self.shelf.location(sha))
+        tx = w.send("checkin", body)
+        self.st["track"][sha] = {"chat": chat, "uid": uid, "addr": w.address, "sid": sid, "stage": "sent",
+                                 "nonce": tx["nonce"], "since": time.time()}
+        self.show(chat, sid, "⏳ 2/3 Checking in at the hotel…")
+
+    # ---------------------------------------------------------------- following the chain
+    def on_block(self):
+        st = self.node.state
+        for w in self.wallets.values():
+            if w.pending:
+                w.on_block()
+        for sha, t in list(self.st["track"].items()):
+            w = self.wallet(t["uid"])
+            fail = next((f for f in w.failed if f[0] == "checkin" and f[1].get("sha256") == sha), None)
+            room = st.room_by_sha(sha)
+            if fail and not room:
+                w.failed.remove(fail)
+                del self.st["track"][sha]
+                self.show(t["chat"], t["sid"], f"❌ The hotel refused this check-in: {fail[2]}.", UPLOAD_MENU)
+                continue
+            if not room:
+                continue
+            if room["guest"] != t["addr"]:
+                del self.st["track"][sha]
+                self.drop(t["chat"], t["sid"])
+                self.deliver(t["chat"], room, f"This video is already in room #{room['number']}.")
+                continue
+            if t["stage"] == "sent":
+                t["stage"] = "room"
+                self.show(t["chat"], t["sid"], f"🛎 3/3 Room #{room['number']} is yours. "
+                                               "Housekeepers are archiving it…")
+            if room["status"] == "archived":
+                del self.st["track"][sha]
+                self.drop(t["chat"], t["sid"])
+                self.deliver(t["chat"], room, f"✅ Archived in room #{room['number']}.")
+        self.save()
+
+    # ---------------------------------------------------------------- watching
+    def watch(self, chat, number):
+        st = self.node.state
+        room = st.room(number)
+        if not room:
+            n = len(st.d["rooms"])
+            return self.reply(chat, f"There is no room #{number} yet — the hotel has {n} room{'s' * (n != 1)}.",
+                              UPLOAD_MENU)
+        if room["status"] != "archived":
+            word = "is still waiting for housekeepers" if room["status"] == "waiting" else "has no archived copy left"
+            return self.reply(chat, f"Room #{number} {word}.", UPLOAD_MENU)
+        return self.deliver(chat, room)
+
+    def caption(self, room, intro=None):
+        text = f"Hilbertx #{room['number']} · {room['description']}"
+        return (intro + "\n" + text if intro else text)[:1024]
+
+    def deliver(self, chat, room, intro=None):
+        n = str(room["number"])
+        mid = self.st["rendition"].get(n)
+        if mid and self.archive:
+            try:
+                return self.api.copy_message(chat, self.archive, mid, caption=self.caption(room, intro),
+                                             reply_markup=UPLOAD_MENU)
+            except Exception as e:
+                self.log("desk: rendition gone, making it again:", repr(e))
+        src = self.local_copy(room)
+        if not src:
+            return self.reply(chat, f"Room #{n}: no housekeeper is reachable right now. Try again later.",
+                              UPLOAD_MENU)
+        out = os.path.join(self.tmp, f"Hilbertx-{n}.mp4")
+        try:
+            if self.render:
+                self.render(src, out, room["number"])
+            else:
+                shutil.copyfile(src, out)
+            if self.archive:
+                m = self.api.send_video(self.archive, out, caption=self.caption(room))
+                self.st["rendition"][n] = m["message_id"]
+                self.save()
+                return self.api.copy_message(chat, self.archive, m["message_id"],
+                                             caption=self.caption(room, intro), reply_markup=UPLOAD_MENU)
+            return self.api.send_video(chat, out, caption=self.caption(room, intro), reply_markup=UPLOAD_MENU)
+        finally:
+            for p in (out, src if src.startswith(self.tmp) else None):
+                if p and os.path.exists(p):
+                    os.remove(p)
+
+    def local_copy(self, room):
+        """The original video: from our own shelf, else from any accepted housekeeper (SHA-checked)."""
+        if self.shelf.has(room["sha256"]):
+            return self.shelf.path(room["sha256"])
+        dest = os.path.join(self.tmp, room["sha256"] + ".get")
+        for loc in self.node.state.locations(room["number"]):
+            try:
+                fetch(loc, dest, room["size"])
+                if file_sha256(dest) == room["sha256"]:
+                    return dest
+            except Exception:
+                pass
+        if os.path.exists(dest):
+            os.remove(dest)
+        return None
+
+    # ---------------------------------------------------------------- info
+    def keys(self, chat, tg_id):
+        st = self.node.state
+        w = self.wallet(self.uid(tg_id))
+        a = st.account(w.address)
+        left = max(0, st.p["free_checkins"] - a["checkins"])
+        stay = f"active until block {a['stay_until']}" if st.has_access(w.address) else "none"
+        return self.reply(chat, f"🔑 Your hotel account\nKeys: {a['balance']}\nFree check-ins left: {left}\n"
+                                f"Stay: {stay}\nRooms checked in: {a['checkins']}\nAddress: {w.address}",
+                          UPLOAD_MENU)
+
+    def status(self, chat):
+        st = self.node.state
+        arch = sum(r["status"] == "archived" for r in st.d["rooms"])
+        return self.reply(chat, f"🏨 Block {st.height} · {len(st.d['rooms'])} rooms ({arch} archived) · "
+                                f"{len(st.validators)} receptionists · {len(self.node.mempool)} waiting txs")

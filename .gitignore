@@ -1,0 +1,12 @@
+keys/
+nodes/
+network/
+tests/out/
+__pycache__/
+*.tmp
+backups/
+Database/
+hotelnet/
+CLAUDE.md
+*.log
+docs/*.tmp.pdf
